@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 // ── Canonical re-exports ──
 pub use cellmembrane_types::ecosystem::ServiceInfo;
-pub use cellmembrane_types::ecosystem::EcosystemServiceStatus as ServiceStatus;
+pub use cellmembrane_types::EcosystemServiceStatus as ServiceStatus;
 
 /// Extension trait for `ServiceInfo` — rhizoCrypt convenience helpers.
 pub trait ServiceInfoExt {

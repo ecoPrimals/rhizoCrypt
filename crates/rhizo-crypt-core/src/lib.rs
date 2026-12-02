@@ -67,6 +67,7 @@ pub mod discovery;
 pub mod error;
 pub mod event;
 pub mod integration;
+pub mod intern_graph;
 pub mod merkle;
 pub mod metrics;
 pub mod niche;
@@ -122,6 +123,9 @@ pub use event::{EventType, MeshLeaveReason};
 
 // Integration
 pub use integration::{ClientFactory, IntegrationStatus, ServiceStatus};
+
+// Interned JSON. String values are -(dictionary index + 1).
+pub use intern_graph::expand_pack;
 
 // Merkle trees
 pub use merkle::{MerkleProof, MerkleRoot, SessionTreeHash};
