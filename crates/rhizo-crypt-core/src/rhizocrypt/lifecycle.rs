@@ -53,6 +53,18 @@ impl PrimalLifecycle for RhizoCrypt {
                     let store = crate::store_redb::RedbDagStore::open(path).map_err(|e| {
                         PrimalError::StartupFailed(format!("redb open failed: {e}"))
                     })?;
+                    let recovered = store.recover().map_err(|e| {
+                        PrimalError::StartupFailed(format!("DAG recovery failed: {e}"))
+                    })?;
+                    self.sessions.clear();
+                    self.vertex_session_index.clear();
+                    for (session, ids) in recovered {
+                        for id in ids {
+                            self.vertex_session_index.insert(id, session.id);
+                        }
+                        self.sessions.insert(session.id, session);
+                    }
+                    self.disk = Some(store.clone());
                     DagBackend::Redb(store)
                 }
                 #[cfg(not(feature = "redb"))]
@@ -69,7 +81,15 @@ impl PrimalLifecycle for RhizoCrypt {
         }
         {
             let mut payload_store = self.payload_store.write().await;
-            *payload_store = Some(Arc::new(InMemoryPayloadStore::new()));
+            let payloads = InMemoryPayloadStore::new();
+            #[cfg(feature = "redb")]
+            let payloads = match &self.disk {
+                Some(disk) => InMemoryPayloadStore::restore(disk.clone()).map_err(|e| {
+                    PrimalError::StartupFailed(format!("payload recovery failed: {e}"))
+                })?,
+                None => payloads,
+            };
+            *payload_store = Some(Arc::new(payloads));
         }
 
         self.started_at = Some(Instant::now());
@@ -116,6 +136,10 @@ impl PrimalLifecycle for RhizoCrypt {
         }
 
         self.vertex_session_index.clear();
+        #[cfg(feature = "redb")]
+        {
+            self.disk = None;
+        }
         self.started_at = None;
         self.state = PrimalState::Stopped;
         tracing::info!(primal = %self.config.name, "stopped");

@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 /// A `RhizoCrypt` session (scoped DAG with lifecycle).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Session {
     /// Unique session identifier.
     pub id: SessionId,
@@ -269,7 +269,7 @@ pub struct CommitRef {
 pub type LoamCommitRef = CommitRef;
 
 /// Reference to a slice in the session.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SliceRef {
     /// Slice identifier.
     pub id: SliceId,

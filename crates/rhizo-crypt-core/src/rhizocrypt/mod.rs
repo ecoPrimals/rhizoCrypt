@@ -52,6 +52,8 @@ use tokio::sync::{OnceCell, RwLock};
 /// - Fine-grained locking: Only when mutating same key
 /// - Expected improvement: 10-100x vs `RwLock<HashMap>`
 pub struct RhizoCrypt {
+    #[cfg(feature = "redb")]
+    disk: Option<crate::store_redb::RedbDagStore>,
     config: RhizoCryptConfig,
     state: PrimalState,
     started_at: Option<Instant>,
@@ -94,6 +96,8 @@ impl RhizoCrypt {
         Self {
             config,
             state: PrimalState::Created,
+            #[cfg(feature = "redb")]
+            disk: None,
             started_at: None,
             dag_store: Arc::new(RwLock::new(None)),
             payload_store: Arc::new(RwLock::new(None)),
@@ -254,7 +258,15 @@ impl RhizoCrypt {
         }
 
         let session_id = session.id;
-        self.sessions.insert(session_id, session);
+        let slot = self.sessions.entry(session_id);
+        let dashmap::mapref::entry::Entry::Vacant(slot) = slot else {
+            return Err(RhizoCryptError::internal("duplicate session"));
+        };
+        #[cfg(feature = "redb")]
+        if let Some(disk) = &self.disk {
+            disk.save_session(&session)?;
+        }
+        slot.insert(session);
         self.metrics.inc_sessions_created();
         Ok(session_id)
     }

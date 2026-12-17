@@ -86,7 +86,17 @@ pub async fn run_server_with_ready(
         info!(endpoint = %transport, "TRANSPORT_ENDPOINT injected by launcher");
     }
 
-    let config = RhizoCryptConfig::default();
+    let mut config = RhizoCryptConfig::default();
+    if let Some(path) = std::env::var_os("RHIZOCRYPT_REDB_PATH") {
+        let path = std::path::PathBuf::from(path);
+        if !path.is_absolute() || path.to_str().is_none() {
+            return Err(ServiceError::Config(
+                "RHIZOCRYPT_REDB_PATH must be an absolute UTF-8 path".into(),
+            ));
+        }
+        config.storage.backend = rhizo_crypt_core::config::StorageBackend::Redb;
+        config.storage.path = path.to_str().map(str::to_owned);
+    }
     let mut primal = RhizoCrypt::new(config);
     primal.start().await.map_err(|e| ServiceError::Config(e.to_string()))?;
     let primal = Arc::new(primal);

@@ -54,6 +54,7 @@ const VERTICES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("vertices")
 const CHILDREN: TableDefinition<&[u8], &[u8]> = TableDefinition::new("children");
 const FRONTIERS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("frontiers");
 const GENESIS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("genesis");
+const PAYLOADS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("payloads_v1");
 const METADATA: TableDefinition<&[u8], &[u8]> = TableDefinition::new("metadata");
 
 /// redb-backed DAG store (100% Pure Rust).
@@ -97,6 +98,7 @@ impl RedbDagStore {
             let _ =
                 write_txn.open_table(FRONTIERS).storage_ctx("Failed to open frontiers table")?;
             let _ = write_txn.open_table(GENESIS).storage_ctx("Failed to open genesis table")?;
+            let _ = write_txn.open_table(PAYLOADS).storage_ctx("payloads open")?;
             let _ = write_txn.open_table(METADATA).storage_ctx("Failed to open metadata table")?;
         }
         write_txn.commit().storage_ctx("Failed to commit")?;
@@ -107,6 +109,106 @@ impl RedbDagStore {
             read_ops: Arc::new(AtomicU64::new(0)),
             write_ops: Arc::new(AtomicU64::new(0)),
         })
+    }
+
+    pub(crate) fn save_session(&self, session: &crate::session::Session) -> Result<()> {
+        let value = serde_json::to_vec(session).storage_ctx("session serialization")?;
+        let w = self.db.begin_write().storage_ctx("session write")?;
+        w.open_table(METADATA)
+            .storage_ctx("metadata")?
+            .insert(session.id.as_bytes(), value.as_slice())
+            .storage_ctx("session insert")?;
+        w.commit().storage_ctx("session commit")
+    }
+
+    // Recover derived fields from committed vertices. Iteration order need not be topological.
+    pub(crate) fn recover(&self) -> Result<Vec<(crate::session::Session, Vec<VertexId>)>> {
+        use redb::ReadableTable;
+        let r = self.db.begin_read().storage_ctx("recovery read")?;
+        let mut sessions = std::collections::HashMap::new();
+        for pair in
+            r.open_table(METADATA).storage_ctx("metadata")?.iter().storage_ctx("sessions")?
+        {
+            let (k, v) = pair.storage_ctx("session read")?;
+            let mut session: crate::session::Session =
+                serde_json::from_slice(v.value()).storage_ctx("session decode")?;
+            if session.id.as_bytes() != k.value() {
+                return Err(crate::error::RhizoCryptError::internal("session key mismatch"));
+            }
+            session.vertex_count = 0;
+            session.genesis.clear();
+            session.frontier.clear();
+            sessions.insert(
+                session.id,
+                (session, Vec::new(), std::collections::HashSet::<VertexId>::new()),
+            );
+        }
+        for pair in r
+            .open_table(VERTICES)
+            .storage_ctx("vertices")?
+            .iter()
+            .storage_ctx("vertex iteration")?
+        {
+            let (k, v) = pair.storage_ctx("vertex read")?;
+            let key = k.value();
+            let id = SessionId(
+                uuid::Uuid::from_slice(key.get(..16).unwrap_or_default())
+                    .storage_ctx("session key")?,
+            );
+            let (session, ids, parents) = sessions.get_mut(&id).ok_or_else(|| {
+                crate::error::RhizoCryptError::internal("vertex without session metadata")
+            })?;
+            let vertex = Vertex::from_cbor_bytes(v.value())?;
+            let vid = vertex.compute_id()?;
+            if Self::vertex_key(id, vid).as_slice() != key {
+                return Err(crate::error::RhizoCryptError::internal("vertex key mismatch"));
+            }
+            if let Some(agent) = vertex.agent {
+                session.add_agent(agent);
+            }
+            session.update_frontier(vid, &vertex.parents);
+            parents.extend(vertex.parents);
+            ids.push(vid);
+        }
+        Ok(sessions
+            .into_values()
+            .map(|(mut session, ids, parents)| {
+                session.frontier.retain(|v| !parents.contains(v));
+                (session, ids)
+            })
+            .collect())
+    }
+    pub(crate) fn payloads(&self) -> Result<std::collections::HashMap<[u8; 32], bytes::Bytes>> {
+        use redb::ReadableTable;
+        let r = self.db.begin_read().storage_ctx("payload read")?;
+        let mut out = std::collections::HashMap::new();
+        for pair in r
+            .open_table(PAYLOADS)
+            .storage_ctx("payload table")?
+            .iter()
+            .storage_ctx("payload iteration")?
+        {
+            let (k, v) = pair.storage_ctx("payload read")?;
+            let data = bytes::Bytes::copy_from_slice(v.value());
+            let key = crate::types::PayloadRef::from_bytes(&data).hash;
+            if key.as_slice() != k.value() {
+                return Err(crate::error::RhizoCryptError::internal("payload hash mismatch"));
+            }
+            out.insert(key, data);
+        }
+        Ok(out)
+    }
+    pub(crate) fn persist_payload(&self, key: &[u8], value: Option<&[u8]>) -> Result<()> {
+        let w = self.db.begin_write().storage_ctx("payload write")?;
+        {
+            let mut t = w.open_table(PAYLOADS).storage_ctx("payload table")?;
+            if let Some(data) = value {
+                t.insert(key, data).storage_ctx("payload insert")?;
+            } else {
+                t.remove(key).storage_ctx("payload remove")?;
+            }
+        }
+        w.commit().storage_ctx("payload commit")
     }
 
     /// Stack-allocated composite key: `[session_id : vertex_id]` (49 bytes).

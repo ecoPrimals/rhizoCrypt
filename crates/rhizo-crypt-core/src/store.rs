@@ -395,6 +395,8 @@ pub trait PayloadStore: Send + Sync {
 /// In-memory payload store implementation.
 #[derive(Debug, Clone, Default)]
 pub struct InMemoryPayloadStore {
+    #[cfg(feature = "redb")]
+    disk: Option<crate::store_redb::RedbDagStore>,
     /// Payloads indexed by hash.
     payloads: Arc<RwLock<HashMap<[u8; 32], bytes::Bytes>>>,
     /// Read operations counter.
@@ -404,10 +406,21 @@ pub struct InMemoryPayloadStore {
 }
 
 impl InMemoryPayloadStore {
+    #[cfg(feature = "redb")]
+    pub(crate) fn restore(disk: crate::store_redb::RedbDagStore) -> Result<Self> {
+        Ok(Self {
+            payloads: Arc::new(RwLock::new(disk.payloads()?)),
+            disk: Some(disk),
+            ..Self::new()
+        })
+    }
+
     /// Create a new in-memory payload store.
     #[must_use]
     pub fn new() -> Self {
         Self {
+            #[cfg(feature = "redb")]
+            disk: None,
             payloads: Arc::new(RwLock::new(HashMap::new())),
             read_ops: Arc::new(AtomicU64::new(0)),
             write_ops: Arc::new(AtomicU64::new(0)),
@@ -430,7 +443,12 @@ impl PayloadStore for InMemoryPayloadStore {
     async fn put(&self, data: bytes::Bytes) -> Result<crate::types::PayloadRef> {
         self.write_ops.fetch_add(1, Ordering::Relaxed);
         let payload_ref = crate::types::PayloadRef::from_bytes(&data);
-        self.payloads.write().await.insert(payload_ref.hash, data);
+        let mut payloads = self.payloads.write().await;
+        #[cfg(feature = "redb")]
+        if let Some(disk) = &self.disk {
+            disk.persist_payload(&payload_ref.hash, Some(&data))?;
+        }
+        payloads.insert(payload_ref.hash, data);
         Ok(payload_ref)
     }
 
@@ -449,6 +467,10 @@ impl PayloadStore for InMemoryPayloadStore {
     async fn delete(&self, payload_ref: &crate::types::PayloadRef) -> Result<bool> {
         self.write_ops.fetch_add(1, Ordering::Relaxed);
         let mut payloads = self.payloads.write().await;
+        #[cfg(feature = "redb")]
+        if let Some(disk) = &self.disk {
+            disk.persist_payload(&payload_ref.hash, None)?;
+        }
         Ok(payloads.remove(&payload_ref.hash).is_some())
     }
 
